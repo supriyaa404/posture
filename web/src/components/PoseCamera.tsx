@@ -3,6 +3,8 @@ import { DrawingUtils, PoseLandmarker } from "@mediapipe/tasks-vision";
 import { createPoseLandmarker } from "../lib/pose";
 import { SQUAT } from "../lib/exercises";
 import { FrameProcessor } from "../lib/pipeline";
+import { CueManager } from "../lib/cues";
+import { cancelSpeech, speak } from "../lib/speech";
 
 type Status = "idle" | "loading" | "running" | "error";
 
@@ -33,6 +35,9 @@ export default function PoseCamera() {
   const statsRef = useRef({ frames: 0, detectMs: 0, since: 0 });
   const processorRef = useRef<FrameProcessor | null>(null);
 
+  const mutedRef = useRef(false);
+
+  const [muted, setMuted] = useState(false);
   const [status, setStatus] = useState<Status>("idle");
   const [error, setError] = useState("");
   const [aspect, setAspect] = useState(16 / 9);
@@ -40,6 +45,7 @@ export default function PoseCamera() {
 
   const stop = useCallback(() => {
     runningRef.current = false;
+    cancelSpeech();
     const video = videoRef.current;
     if (video && handleRef.current !== null) {
       video.cancelVideoFrameCallback(handleRef.current);
@@ -87,6 +93,8 @@ export default function PoseCamera() {
       processorRef.current = processor;
       const counter = processor.counter;
       let notice = { text: "", until: 0 };
+      const cues = new CueManager();
+      let voiceName = "-";
 
       runningRef.current = true;
       lastTsRef.current = 0;
@@ -122,6 +130,18 @@ export default function PoseCamera() {
           if (r.event?.type === "partial") notice = { text: "Go a little deeper", until: now + 2500 };
           if (r.event?.type === "rep") notice = { text: `Rep ${counter.reps}`, until: now + 1500 };
 
+          const cue = cues.next({
+            event: r.event,
+            goodReps: counter.reps,
+            valid: r.framing.ok && r.viewOk,
+            now,
+          });
+          if (cue) {
+            // The caption shows even when muted or when the device has no voice.
+            if (cue.kind === "positive") notice.text = `Rep ${counter.reps}: ${cue.text}`;
+            if (!mutedRef.current) voiceName = speak(cue.text) ?? voiceName;
+          }
+
           const angleText = r.angle === null ? "-" : `${Math.round(r.angle)}° (${r.side})`;
           const yawText = r.person ? `${fmt(r.yawWorld)}° world / ${fmt(r.yawRatio)}° ratio` : "-";
           const viewText = !r.person ? "-" : !r.framing.ok ? "fix framing" : r.viewOk ? "OK" : "turn sideways";
@@ -139,7 +159,8 @@ export default function PoseCamera() {
               `Reps: ${counter.reps}   Partial: ${counter.partials}\n` +
               `Last depth: ${counter.lastPeak === null ? "-" : Math.round(counter.lastPeak) + "°"}\n` +
               `Yaw: ${yawText}\n` +
-              `View: ${viewText}`;
+              `View: ${viewText}\n` +
+              `Voice: ${voiceName}`;
           }
           if (captionRef.current) {
             captionRef.current.textContent = condition || (now < notice.until ? notice.text : "");
@@ -194,6 +215,15 @@ export default function PoseCamera() {
               }}
             >
               Calibrate (face camera)
+            </button>
+            <button
+              onClick={() => {
+                mutedRef.current = !mutedRef.current;
+                setMuted(mutedRef.current);
+                if (mutedRef.current) cancelSpeech();
+              }}
+            >
+              {muted ? "Unmute voice" : "Mute voice"}
             </button>
             <span>
               {stats.fps} FPS · detect {stats.detectMs} ms
