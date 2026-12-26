@@ -43,4 +43,20 @@ describe("RepCounter (squat)", () => {
     expect(c.reps).toBe(0);
     expect(c.partials).toBe(0);
   });
+
+  it("does not count a squat first seen at the bottom", () => {
+    const c = new RepCounter(SQUAT);
+    run(c, [...up, 175]);
+    expect(c.reps).toBe(0);
+  });
+
+  it("does not count a squat interrupted by lost tracking", () => {
+    const c = new RepCounter(SQUAT);
+    run(c, [175, 140, 120]);
+    c.reset();
+    run(c, [...up, 175]);
+    expect(c.reps).toBe(0);
+    run(c, [175, ...down, ...up, 175]);
+    expect(c.reps).toBe(1);
+  });
 });

@@ -15,6 +15,7 @@ export class RepCounter {
   private cfg: ExerciseConfig;
   private minAngle = 180;
   private startedAt = 0;
+  private armed = false; // true once a standing position has been seen
 
   constructor(cfg: ExerciseConfig) {
     this.cfg = cfg;
@@ -23,19 +24,22 @@ export class RepCounter {
   /** Call when tracking is lost, so a half-seen movement is never counted. */
   reset(): void {
     this.state = "NEUTRAL";
+    this.armed = false;
   }
 
   update(angle: number, tMs: number): RepEvent {
     const { restAngle, targetAngle, hysteresis: h, minRepMs, maxRepMs } = this.cfg;
 
     if (this.state !== "NEUTRAL" && tMs - this.startedAt > maxRepMs) {
-      this.state = "NEUTRAL";
+      this.reset();
       return null;
     }
 
     switch (this.state) {
       case "NEUTRAL":
-        if (angle < restAngle - h) {
+        if (angle >= restAngle - h) {
+          this.armed = true;
+        } else if (this.armed) {
           this.state = "MOVING";
           this.startedAt = tMs;
           this.minAngle = angle;

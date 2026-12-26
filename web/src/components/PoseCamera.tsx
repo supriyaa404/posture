@@ -1,12 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DrawingUtils, PoseLandmarker } from "@mediapipe/tasks-vision";
 import { createPoseLandmarker } from "../lib/pose";
-import { SQUAT, type Side } from "../lib/exercises";
-import { measure, pickSide } from "../lib/measure";
-import { Ema } from "../lib/smoothing";
-import { RepCounter } from "../lib/repCounter";
-import { checkFraming } from "../lib/framing";
-import { median, widthRatio, yawFromRatio, yawFromWorld } from "../lib/orientation";
+import { SQUAT } from "../lib/exercises";
+import { FrameProcessor } from "../lib/pipeline";
 
 type Status = "idle" | "loading" | "running" | "error";
 
@@ -35,8 +31,7 @@ export default function PoseCamera() {
   const runningRef = useRef(false);
   const lastTsRef = useRef(0);
   const statsRef = useRef({ frames: 0, detectMs: 0, since: 0 });
-  const calibRef = useRef<number[] | null>(null); // collecting width ratios while facing the camera
-  const refRatioRef = useRef<number | null>(null); // reference ratio for the ratio-based yaw
+  const processorRef = useRef<FrameProcessor | null>(null);
 
   const [status, setStatus] = useState<Status>("idle");
   const [error, setError] = useState("");
@@ -87,13 +82,11 @@ export default function PoseCamera() {
       const ctx = canvas.getContext("2d")!;
       const drawing = new DrawingUtils(ctx);
 
-      // Per-session state lives in this closure, not in React state.
-      const counter = new RepCounter(SQUAT);
-      const ema = new Ema();
-      let currentSide: Side | null = null;
+      // Per-session state lives in the processor, not in React state.
+      const processor = new FrameProcessor(SQUAT);
+      processorRef.current = processor;
+      const counter = processor.counter;
       let notice = { text: "", until: 0 };
-      calibRef.current = null;
-      refRatioRef.current = null;
 
       runningRef.current = true;
       lastTsRef.current = 0;
@@ -110,65 +103,33 @@ export default function PoseCamera() {
 
           ctx.clearRect(0, 0, canvas.width, canvas.height);
           const lm = result.landmarks[0];
-          let angleText = "-";
-          let yawText = "-";
-          let viewText = "-";
-          let condition = "";
-
           if (lm) {
             drawing.drawConnectors(lm, BODY_CONNECTIONS, { color: "#00e676", lineWidth: 4 });
             drawing.drawLandmarks(lm.slice(11), { color: "#ff1744", radius: 4 });
-
-            const side = pickSide(lm, SQUAT, currentSide);
-            if (side !== currentSide) ema.reset();
-            currentSide = side;
-
-            const w = video.videoWidth;
-            const h = video.videoHeight;
-            const framing = checkFraming(lm, [...SQUAT.joints[side], 11, 12, 23, 24]);
-
-            // Two ways to estimate the viewing angle (we compare them in the Day 5 experiment).
-            const world = result.worldLandmarks[0];
-            const yawWorld = world ? yawFromWorld(world) : null;
-            const ratio = widthRatio(lm, w, h);
-            if (calibRef.current && ratio !== null) {
-              calibRef.current.push(ratio);
-              notice = { text: "Calibrating... face the camera", until: now + 600 };
-              if (calibRef.current.length >= 30) {
-                refRatioRef.current = median(calibRef.current);
-                calibRef.current = null;
-                notice = { text: "Calibrated", until: now + 1500 };
-              }
-            }
-            const yawRatio =
-              refRatioRef.current !== null && ratio !== null
-                ? yawFromRatio(ratio, refRatioRef.current)
-                : null;
-            yawText = `${fmt(yawWorld)}° world / ${fmt(yawRatio)}° ratio`;
-
-            // Gating uses the world yaw. Switch to yawRatio if the experiment shows it is better.
-            const viewOk =
-              yawWorld !== null && yawWorld >= SQUAT.viewWindow[0] && yawWorld <= SQUAT.viewWindow[1];
-            viewText = !framing.ok ? "fix framing" : viewOk ? "OK" : "turn sideways";
-
-            const m = measure(lm, SQUAT, side, w, h);
-            if (m.angle !== null) {
-              const smooth = ema.update(m.angle);
-              angleText = `${Math.round(smooth)}° (${side})`;
-              if (framing.ok && viewOk) {
-                const ev = counter.update(smooth, now);
-                if (ev?.type === "partial") notice = { text: "Go a little deeper", until: now + 2500 };
-                if (ev?.type === "rep") notice = { text: `Rep ${counter.reps}`, until: now + 1500 };
-              } else {
-                counter.reset();
-              }
-            }
-            condition = !framing.ok ? framing.message : !viewOk ? "Turn sideways to the camera." : "";
-          } else {
-            counter.reset();
-            ema.reset();
-            condition = "No person detected";
           }
+
+          const r = processor.process({
+            t: now,
+            landmarks: lm,
+            world: result.worldLandmarks[0],
+            width: video.videoWidth,
+            height: video.videoHeight,
+          });
+
+          if (r.calibration === "collecting")
+            notice = { text: "Calibrating... face the camera", until: now + 600 };
+          if (r.calibration === "done") notice = { text: "Calibrated", until: now + 1500 };
+          if (r.event?.type === "partial") notice = { text: "Go a little deeper", until: now + 2500 };
+          if (r.event?.type === "rep") notice = { text: `Rep ${counter.reps}`, until: now + 1500 };
+
+          const angleText = r.angle === null ? "-" : `${Math.round(r.angle)}° (${r.side})`;
+          const yawText = r.person ? `${fmt(r.yawWorld)}° world / ${fmt(r.yawRatio)}° ratio` : "-";
+          const viewText = !r.person ? "-" : !r.framing.ok ? "fix framing" : r.viewOk ? "OK" : "turn sideways";
+          const condition = !r.framing.ok
+            ? r.framing.message
+            : !r.viewOk
+              ? "Turn sideways to the camera."
+              : "";
 
           // Update the HUD directly in the DOM: no React re-render per frame.
           if (hudRef.current) {
@@ -229,7 +190,7 @@ export default function PoseCamera() {
           <>
             <button
               onClick={() => {
-                calibRef.current = [];
+                processorRef.current?.startCalibration();
               }}
             >
               Calibrate (face camera)
