@@ -52,15 +52,18 @@ describe("FrameProcessor", () => {
     expect(r.framing.message).toBe("No person detected");
   });
 
-  it("finishes calibration after 30 frames", () => {
+  it("estimates yaw from the width ratio once it has a reference", () => {
     const p = new FrameProcessor(SQUAT);
     const f = frame(0, 175);
     f.landmarks![11] = pt(0.4, 0.2);
     f.landmarks![12] = pt(0.6, 0.2);
-    p.startCalibration();
-    const results = Array.from({ length: 30 }, (_, i) => p.process({ ...f, t: i * 100 }));
-    expect(results[28].calibration).toBe("collecting");
-    expect(results[29].calibration).toBe("done");
-    expect(results[29].yawRatio).toBeCloseTo(0);
+    p.setReference(p.process(f).ratio!);
+    expect(p.process(f).yawRatio).toBeCloseTo(0);
+  });
+
+  it("does not count while counting is switched off", () => {
+    const p = new FrameProcessor(SQUAT);
+    SQUAT_ANGLES.forEach((a, i) => p.process(frame(i * 100, a), false));
+    expect(p.counter.reps).toBe(0);
   });
 });

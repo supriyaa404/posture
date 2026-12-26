@@ -14,6 +14,13 @@ export function yawFromWorld(world: Landmark[]): number | null {
   return Math.atan2(Math.abs(dz), Math.abs(dx)) * RAD2DEG;
 }
 
+/** Shoulder-to-hip distance as a share of the frame height. */
+export function torsoLength(lm: NormalizedLandmark[], w: number, h: number): number {
+  const x = (lm[11].x + lm[12].x - lm[23].x - lm[24].x) / 2;
+  const y = (lm[11].y + lm[12].y - lm[23].y - lm[24].y) / 2;
+  return Math.hypot(x * w, y * h) / h;
+}
+
 /** Body width relative to torso length, in pixels. It shrinks as the user turns sideways. */
 export function widthRatio(lm: NormalizedLandmark[], w: number, h: number): number | null {
   const px = (i: number): P => ({ x: lm[i].x * w, y: lm[i].y * h });

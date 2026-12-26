@@ -2,7 +2,7 @@ import type { Landmark, NormalizedLandmark } from "@mediapipe/tasks-vision";
 import type { ExerciseConfig, Side } from "./exercises";
 import { checkFraming, type Framing } from "./framing";
 import { measure, pickSide } from "./measure";
-import { median, widthRatio, yawFromRatio, yawFromWorld } from "./orientation";
+import { torsoLength, widthRatio, yawFromRatio, yawFromWorld } from "./orientation";
 import { RepCounter, type RepEvent } from "./repCounter";
 import { Ema } from "./smoothing";
 
@@ -22,11 +22,11 @@ export type FrameResult = {
   viewOk: boolean;
   yawWorld: number | null;
   yawRatio: number | null;
-  calibration: "collecting" | "done" | null;
+  ratio: number | null; // body width relative to torso length
+  torso: number | null;
+  hip: { x: number; y: number } | null; // mid-hip, 0 to 1
   event: RepEvent;
 };
-
-const CALIBRATION_FRAMES = 30;
 
 /**
  * Everything that happens to one frame of landmarks. No camera and no React,
@@ -37,7 +37,6 @@ export class FrameProcessor {
   private cfg: ExerciseConfig;
   private ema = new Ema();
   private side: Side | null = null;
-  private calibration: number[] | null = null; // width ratios collected while facing the camera
   private refRatio: number | null = null;
 
   constructor(cfg: ExerciseConfig) {
@@ -45,11 +44,12 @@ export class FrameProcessor {
     this.counter = new RepCounter(cfg);
   }
 
-  startCalibration(): void {
-    this.calibration = [];
+  /** Body-width ratio measured while facing the camera, used for the ratio-based yaw. */
+  setReference(ratio: number): void {
+    this.refRatio = ratio;
   }
 
-  process({ t, landmarks: lm, world, width, height }: Frame): FrameResult {
+  process({ t, landmarks: lm, world, width, height }: Frame, count = true): FrameResult {
     const result: FrameResult = {
       person: false,
       side: this.side,
@@ -58,7 +58,9 @@ export class FrameProcessor {
       viewOk: false,
       yawWorld: null,
       yawRatio: null,
-      calibration: null,
+      ratio: null,
+      torso: null,
+      hip: null,
       event: null,
     };
     if (!lm) {
@@ -76,16 +78,6 @@ export class FrameProcessor {
     // Two ways to estimate the viewing angle (compared in the yaw experiment).
     const yawWorld = world ? yawFromWorld(world) : null;
     const ratio = widthRatio(lm, width, height);
-    if (this.calibration && ratio !== null) {
-      this.calibration.push(ratio);
-      result.calibration = "collecting";
-      if (this.calibration.length >= CALIBRATION_FRAMES) {
-        this.refRatio = median(this.calibration);
-        this.calibration = null;
-        result.calibration = "done";
-      }
-    }
-
     // Gating uses the world yaw. Switch to yawRatio if the experiment shows it is better.
     const [minYaw, maxYaw] = this.cfg.viewWindow;
     const viewOk = yawWorld !== null && yawWorld >= minYaw && yawWorld <= maxYaw;
@@ -93,7 +85,7 @@ export class FrameProcessor {
     const { angle } = measure(lm, this.cfg, side, width, height);
     if (angle !== null) {
       result.angle = this.ema.update(angle);
-      if (framing.ok && viewOk) result.event = this.counter.update(result.angle, t);
+      if (count && framing.ok && viewOk) result.event = this.counter.update(result.angle, t);
       else this.counter.reset();
     }
 
@@ -104,6 +96,9 @@ export class FrameProcessor {
       framing,
       viewOk,
       yawWorld,
+      ratio,
+      torso: torsoLength(lm, width, height),
+      hip: { x: (lm[23].x + lm[24].x) / 2, y: (lm[23].y + lm[24].y) / 2 },
       yawRatio:
         this.refRatio !== null && ratio !== null ? yawFromRatio(ratio, this.refRatio) : null,
     };

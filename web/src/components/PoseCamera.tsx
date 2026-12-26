@@ -4,9 +4,21 @@ import { createPoseLandmarker } from "../lib/pose";
 import { SQUAT } from "../lib/exercises";
 import { FrameProcessor } from "../lib/pipeline";
 import { CueManager } from "../lib/cues";
-import { cancelSpeech, speak } from "../lib/speech";
+import { Announcer } from "../lib/announcer";
+import { SetupFlow, STEPS, type SetupStep } from "../lib/setup";
+import { cancelSpeech, isSpeaking, speak } from "../lib/speech";
 
 type Status = "idle" | "loading" | "running" | "error";
+
+const STEP_TITLES: Record<SetupStep, string> = {
+  tips: "Camera placement",
+  framing: "Get in the frame",
+  neutral: "Face the camera",
+  orientation: "Turn sideways",
+  pain: "Pain check",
+  countdown: "Get ready",
+  live: "Exercise",
+};
 
 // Skip face landmarks (0-10): we only need the body.
 const BODY_CONNECTIONS = PoseLandmarker.POSE_CONNECTIONS.filter((c) => c.start > 10 && c.end > 10);
@@ -33,11 +45,12 @@ export default function PoseCamera() {
   const runningRef = useRef(false);
   const lastTsRef = useRef(0);
   const statsRef = useRef({ frames: 0, detectMs: 0, since: 0 });
-  const processorRef = useRef<FrameProcessor | null>(null);
+  const flowRef = useRef<SetupFlow | null>(null);
 
   const mutedRef = useRef(false);
 
   const [muted, setMuted] = useState(false);
+  const [step, setStep] = useState<SetupStep>("tips");
   const [status, setStatus] = useState<Status>("idle");
   const [error, setError] = useState("");
   const [aspect, setAspect] = useState(16 / 9);
@@ -90,7 +103,12 @@ export default function PoseCamera() {
 
       // Per-session state lives in the processor, not in React state.
       const processor = new FrameProcessor(SQUAT);
-      processorRef.current = processor;
+      const flow = new SetupFlow(SQUAT);
+      flowRef.current = flow;
+      setStep("tips");
+      const announcer = new Announcer();
+      let shownStep: SetupStep = "tips";
+      let lastCount = "";
       const counter = processor.counter;
       let notice = { text: "", until: 0 };
       const cues = new CueManager();
@@ -116,17 +134,24 @@ export default function PoseCamera() {
             drawing.drawLandmarks(lm.slice(11), { color: "#ff1744", radius: 4 });
           }
 
-          const r = processor.process({
-            t: now,
-            landmarks: lm,
-            world: result.worldLandmarks[0],
-            width: video.videoWidth,
-            height: video.videoHeight,
-          });
+          const live = flow.step === "live";
+          const r = processor.process(
+            {
+              t: now,
+              landmarks: lm,
+              world: result.worldLandmarks[0],
+              width: video.videoWidth,
+              height: video.videoHeight,
+            },
+            live,
+          );
+          const instruction = flow.update(r, now);
+          if (flow.refRatio !== null) processor.setReference(flow.refRatio);
+          if (flow.step !== shownStep) {
+            shownStep = flow.step;
+            setStep(flow.step);
+          }
 
-          if (r.calibration === "collecting")
-            notice = { text: "Calibrating... face the camera", until: now + 600 };
-          if (r.calibration === "done") notice = { text: "Calibrated", until: now + 1500 };
           if (r.event?.type === "partial") notice = { text: "Go a little deeper", until: now + 2500 };
           if (r.event?.type === "rep") notice = { text: `Rep ${counter.reps}`, until: now + 1500 };
 
@@ -145,11 +170,25 @@ export default function PoseCamera() {
           const angleText = r.angle === null ? "-" : `${Math.round(r.angle)}° (${r.side})`;
           const yawText = r.person ? `${fmt(r.yawWorld)}° world / ${fmt(r.yawRatio)}° ratio` : "-";
           const viewText = !r.person ? "-" : !r.framing.ok ? "fix framing" : r.viewOk ? "OK" : "turn sideways";
-          const condition = !r.framing.ok
-            ? r.framing.message
-            : !r.viewOk
-              ? "Turn sideways to the camera."
-              : "";
+          const condition = !live
+            ? instruction
+            : !r.framing.ok
+              ? r.framing.message
+              : !r.viewOk
+                ? "Turn sideways to the camera."
+                : "";
+
+          // Say instructions aloud; the countdown numbers are said as soon as they change.
+          if (!mutedRef.current) {
+            if (/^([123]|Start\.)$/.test(condition)) {
+              if (condition !== lastCount) voiceName = speak(condition, true) ?? voiceName;
+              lastCount = condition;
+            } else {
+              lastCount = "";
+              const say = announcer.next(condition, now, isSpeaking());
+              if (say) voiceName = speak(say) ?? voiceName;
+            }
+          }
 
           // Update the HUD directly in the DOM: no React re-render per frame.
           if (hudRef.current) {
@@ -195,8 +234,25 @@ export default function PoseCamera() {
           <canvas ref={canvasRef} />
         </div>
         <aside>
-          <pre ref={hudRef} className="hud" />
+          {status === "running" && step !== "live" && (
+            <h2>
+              Step {STEPS.indexOf(step) + 1} of {STEPS.length - 1}: {STEP_TITLES[step]}
+            </h2>
+          )}
+          <pre ref={hudRef} className="hud" hidden={step !== "live"} />
           <p ref={captionRef} className="caption" />
+          {status === "running" && step === "tips" && (
+            <button onClick={() => flowRef.current?.finishTips()}>Next</button>
+          )}
+          {status === "running" && step === "pain" && (
+            <div className="pain">
+              {Array.from({ length: 11 }, (_, n) => (
+                <button key={n} onClick={() => flowRef.current?.answerPain(n)}>
+                  {n}
+                </button>
+              ))}
+            </div>
+          )}
         </aside>
       </div>
       <div className="controls">
@@ -209,13 +265,6 @@ export default function PoseCamera() {
         )}
         {status === "running" && (
           <>
-            <button
-              onClick={() => {
-                processorRef.current?.startCalibration();
-              }}
-            >
-              Calibrate (face camera)
-            </button>
             <button
               onClick={() => {
                 mutedRef.current = !mutedRef.current;
