@@ -19,7 +19,7 @@ POSTURE is a self-guided aid. It does not diagnose and gives no medical advice.
 | Path | What it is |
 |---|---|
 | `web/` | React + Vite + TypeScript app. This is the part you run and extend |
-| `web/src/lib/` | Logic with no React: `geometry`, `smoothing`, `exercises`, `measure`, `repCounter`, `orientation`, `framing`, `pose`, plus tests |
+| `web/src/lib/` | Logic with no React: `geometry`, `smoothing`, `exercises`, `measure`, `repCounter`, `orientation`, `framing`, `pipeline` (per-frame processing), `pose`, plus tests |
 | `web/src/components/PoseCamera.tsx` | Camera, drawing and on-screen readout |
 | `web/api/` | FastAPI backend (uv-managed) |
 | `ml/` | Model and data work (create it when needed). `ml/data/` is git-ignored: **never commit recordings** |
